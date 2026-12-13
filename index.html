@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>修学旅行ナイトバトル</title>
+<style>
+:root{--ink:#f5efe8;--panel:rgba(22,18,16,.93);--accent:#c2410c;--muted:#b9aca2}
+html,body{margin:0;height:100%;overflow:hidden;background:#1b1714;color:var(--ink);font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.panel{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--panel);padding:18px;border-radius:12px;width:min(360px,92vw);box-sizing:border-box;max-height:92vh;overflow:auto}
+.panel h1{font-size:19px;margin:0 0 6px;text-align:center}
+.muted{color:var(--muted);font-size:13px}
+input,button{font:inherit;padding:10px;border-radius:8px;border:1px solid #555;background:#2a221e;color:var(--ink);width:100%;margin:4px 0;box-sizing:border-box}
+button{background:var(--accent);border-color:var(--accent);cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+.hidden{display:none!important}
+#list{margin:8px 0;font-size:14px;line-height:1.8}
+.t0{color:#f87171}.t1{color:#93c5fd}
+#err{color:#fca5a5;font-size:13px;min-height:1.2em}
+.help{font-size:12px;line-height:1.7;color:var(--muted);margin-top:8px}
+#hud{position:fixed;top:8px;left:8px;right:8px;pointer-events:none;font-size:14px;text-shadow:0 1px 2px #000}
+#top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+#noise{flex:1;max-width:260px;height:10px;background:rgba(255,255,255,.2);border-radius:5px;overflow:hidden}
+#nfill{height:100%;width:0;background:linear-gradient(90deg,#facc15,#f97316,#dc2626);transition:width .2s}
+#banner{position:fixed;top:40%;left:0;right:0;text-align:center;font-size:24px;font-weight:700;color:#fde68a;text-shadow:0 2px 6px #000;display:none}
+#feed{position:fixed;left:8px;bottom:8px;width:min(440px,80vw);font-size:14px;pointer-events:none;text-shadow:0 1px 2px #000}
+#feed div{background:rgba(0,0,0,.45);padding:3px 8px;border-radius:6px;margin-top:3px}
+#charge{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);width:200px;height:8px;background:rgba(255,255,255,.2);border-radius:4px;overflow:hidden;display:none}
+#cfill{height:100%;width:0;background:#38bdf8}
+#cross{position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:rgba(255,255,255,.8);display:none}
+#result{text-align:center}
+#resultText{font-size:17px;line-height:1.7;margin:10px 0}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="lobby" class="panel">
+  <h1>修学旅行ナイトバトル</h1>
+  <div class="muted" style="text-align:center">「騒ぐか、寝たふりか」</div>
+  <div id="joinBox">
+    <input id="name" placeholder="名前（8文字まで）" maxlength="8">
+    <input id="room" placeholder="部屋コード（空欄で新しく作る）" maxlength="6" style="text-transform:uppercase">
+    <button id="joinBtn">部屋に入る</button>
+  </div>
+  <div id="roomBox" class="hidden">
+    <div class="muted" style="text-align:center">部屋コード <b id="roomCode" style="font-size:20px;color:#fde68a;letter-spacing:2px"></b></div>
+    <div id="list"></div>
+    <button id="startBtn" class="hidden">ゲーム開始</button>
+    <div class="muted" id="waitMsg"></div>
+  </div>
+  <div id="err"></div>
+  <div class="help">
+    移動：WASD ／ 視点：マウス（画面クリックで固定）<br>
+    左ボタン長押しでチャージ → 離して投げる<br>
+    E：布団に潜る／出る（寝たふり中は動けません）<br>
+    巡回が来たら布団に入って息をひそめよう。<br>
+    ※同じWi-Fiの仲間と遊べます（サーバーを動かしているPCのIPに接続）
+  </div>
+</div>
+
+<div id="result" class="panel hidden">
+  <div id="resultText"></div>
+  <div class="muted" id="resultScore"></div>
+  <button id="resultOk">ロビーに戻る</button>
+</div>
+
+<div id="hud" class="hidden">
+  <div id="top">
+    <span id="clock">22:00</span>
+    <span id="noise"><span id="nfill" style="display:block"></span></span>
+    <span id="score">紅 0 - 0 白</span>
+  </div>
+</div>
+<div id="banner"></div>
+<div id="feed"></div>
+<div id="charge"><div id="cfill"></div></div>
+<div id="cross"></div>
+
+<script type="module">
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
+
+/* ============ 基本設定 ============ */
+const MATCH_SEC = 240;                 // サーバーと同じ
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const WS_URL = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws";
+
+let ws = null, myId = null, myTeam = 0, myRoom = "", isHost = false;
+let phase = "lobby";                    // lobby / play / end
+let home = { x: 0, z: 0 };
+let mePos = { x: 0, y: 0, z: 0 }, myLying = false, moving = false;
+let yaw = 0, pitch = 0, sendT = 0, cooldown = 0;
+let charging = false, chargeT = 0;
+let teacherPhase = null, teacherT = 0;
+const keys = {};
+const remote = new Map();               // id -> {g, tx, tz, lying, ry}
+
+/* ============ 描画（低負荷設定） ============ */
+const canvas = $("c");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "low-power" });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1));   // 解像度は1倍まで
+renderer.setSize(innerWidth, innerHeight, false);
+renderer.shadowMap.enabled = false;                                   // 影は使わない
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x2b2119);
+const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.1, 80);
+scene.add(new THREE.HemisphereLight(0xfff3e0, 0x4a3526, 1.3));
+const sun = new THREE.DirectionalLight(0xffffff, 0.6);
+sun.position.set(4, 8, 3);
+scene.add(sun);
+
+const M = {
+  tatami: new THREE.MeshLambertMaterial({ color: 0xc8b56e }),
+  wall: new THREE.MeshLambertMaterial({ color: 0xefe4cc }),
+  fusuma: new THREE.MeshLambertMaterial({ color: 0xd8c79f }),
+  wood: new THREE.MeshLambertMaterial({ color: 0x6b4a2e }),
+  pillow: new THREE.MeshLambertMaterial({ color: 0xfafafa }),
+  skin: new THREE.MeshLambertMaterial({ color: 0xf2c9a0 }),
+  teacher: new THREE.MeshLambertMaterial({ color: 0x3a3f4a }),
+  team: [new THREE.MeshLambertMaterial({ color: 0xdc2626 }), new THREE.MeshLambertMaterial({ color: 0x2563eb })],
+  futon: [new THREE.MeshLambertMaterial({ color: 0x9f1239 }), new THREE.MeshLambertMaterial({ color: 0x1e3a8a })],
+  flash: new THREE.MeshBasicMaterial({ color: 0xfff7c2, transparent: true, opacity: 0.12, depthWrite: false }),
+  proj: new THREE.MeshLambertMaterial({ color: 0xfff1b8 }),
+};
+
+function box(w, h, d, mat, x, y, z) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, y, z);
+  scene.add(m);
+  return m;
+}
+function buildRoom() {
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, 14), M.tatami);
+  floor.rotation.x = -Math.PI / 2;
+  scene.add(floor);
+  box(16, 3, 0.3, M.wall, 0, 1.5, -7);
+  box(16, 3, 0.3, M.wall, 0, 1.5, 7);
+  box(0.3, 3, 14, M.wall, -8, 1.5, 0);
+  box(0.3, 3, 14, M.wall, 8, 1.5, 0);
+  box(2.4, 2.6, 0.12, M.fusuma, 0, 1.3, -6.9);                  // ふすま（先生の入口）
+  box(3, 2.6, 0.8, M.fusuma, 6.8, 1.3, -6.5);                   // 押し入れ
+  const table = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.2, 0.5, 10), M.wood);
+  table.position.set(0, 0.25, 0);
+  scene.add(table);
+  for (const team of [0, 1]) {
+    for (let slot = 0; slot < 4; slot++) {
+      const f = futonPos(team, slot);
+      box(1.5, 0.12, 2.5, M.futon[team], f.x, 0.06, f.z);
+      box(0.9, 0.14, 0.5, M.pillow, f.x, 0.13, f.z + (team === 0 ? -1.0 : 1.0));
+    }
+  }
+}
+function futonPos(team, slot) { return { x: -5.4 + 3.6 * slot, z: team === 0 ? -4.2 : 4.2 }; }
+buildRoom();
+
+function makeAvatar(team) {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.3, 1.0, 8), M.team[team]);
+  body.position.y = 0.5;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 6), M.skin);
+  head.position.y = 1.2;
+  g.add(body, head);
+  scene.add(g);
+  return g;
+}
+function makeTeacher() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.4, 1.7, 8), M.teacher);
+  body.position.y = 0.85;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.26, 8, 6), M.skin);
+  head.position.y = 1.85;
+  const beam = new THREE.Mesh(new THREE.ConeGeometry(1.2, 5, 8, 1, true), M.flash);
+  beam.rotation.x = Math.PI / 2;           // 懐中電灯の光（先生の前方）
+  beam.position.set(0, 1.3, 2.6);
+  g.add(body, head, beam);
+  g.visible = false;
+  scene.add(g);
+  return g;
+}
+const teacherG = makeTeacher();
+let myAvatar = null;
+
+/* 枕の弾：あらかじめ作っておいて使い回す（生成コストを避ける） */
+const PROJ = [];
+const pGeo = new THREE.BoxGeometry(0.35, 0.18, 0.35);
+for (let i = 0; i < 40; i++) {
+  const m = new THREE.Mesh(pGeo, M.proj);
+  m.visible = false;
+  scene.add(m);
+  PROJ.push({ m, v: new THREE.Vector3(), life: 0 });
+}
+let projIdx = 0;
+function spawnProj(o, d, charge) {
+  const p = PROJ[projIdx];
+  projIdx = (projIdx + 1) % PROJ.length;
+  p.m.position.copy(o);
+  p.v.copy(d).multiplyScalar(10 + charge * 12);
+  p.life = 1.2 + charge * 0.4;
+  p.m.visible = true;
+}
+
+/* ============ 入力・視点 ============ */
+function forwardVec() { return { x: -Math.sin(yaw), z: -Math.cos(yaw) }; }
+function rightVec() { return { x: Math.cos(yaw), z: -Math.sin(yaw) }; }
+function aimVec() {
+  const cp = Math.cos(pitch), sp = Math.sin(pitch), f = forwardVec();
+  return new THREE.Vector3(f.x * cp, -sp, f.z * cp);
+}
+
+addEventListener("keydown", e => {
+  keys[e.code] = true;
+  if (e.code === "KeyE" && !e.repeat && phase === "play") toggleLie();
+});
+addEventListener("keyup", e => { keys[e.code] = false; });
+
+canvas.addEventListener("mousedown", e => {
+  if (e.button !== 0 || phase !== "play") return;
+  if (document.pointerLockElement !== canvas) { canvas.requestPointerLock(); return; }
+  if (myLying || cooldown > 0) return;
+  charging = true; chargeT = 0;
+});
+addEventListener("mouseup", e => { if (e.button === 0 && charging) doThrow(); });
+addEventListener("mousemove", e => {
+  if (document.pointerLockElement !== canvas) return;
+  yaw -= e.movementX * 0.0022;
+  pitch = clamp(pitch + e.movementY * 0.0022, -0.6, 0.6);
+});
+
+function toggleLie() {
+  myLying = !myLying;
+  if (myLying) charging = false;
+  sendState();
+}
+
+function doThrow() {
+  charging = false;
+  const c = clamp(chargeT / 1.2, 0, 1);
+  chargeT = 0;
+  const a = aimVec();
+  const o = { x: mePos.x + a.x * 0.6, y: 1.2 + a.y * 0.6, z: mePos.z + a.z * 0.6 };
+  spawnProj(new THREE.Vector3(o.x, o.y, o.z), a, c);
+  send({ t: "throw", ox: o.x, oy: o.y, oz: o.z, dx: a.x, dy: a.y, dz: a.z, charge: c });
+  cooldown = 0.35;
+}
+
+/* ============ 通信 ============ */
+function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+function sendState() {
+  send({ t: "state", x: mePos.x, z: mePos.z, ry: yaw, lying: myLying, moving });
+  sendT = 0;
+}
+function connect(name, room) {
+  ws = new WebSocket(WS_URL);
+  ws.onopen = () => send({ t: "join", name, room });
+  ws.onmessage = e => { try { onMsg(JSON.parse(e.data)); } catch (_) {} };
+  ws.onclose = () => {
+    showLobby();
+    $("err").textContent = "接続が切れました。もう一度入り直してください。";
+    phase = "lobby";
+    $("hud").classList.add("hidden");
+  };
+}
+
+function onMsg(m) {
+  switch (m.t) {
+    case "welcome":
+      myId = m.id; myTeam = m.team; myRoom = m.room; isHost = m.host;
+      home = m.spawn;
+      mePos = { x: home.x, y: 0, z: home.z };
+      if (!myAvatar) myAvatar = makeAvatar(myTeam);
+      $("roomCode").textContent = myRoom;
+      $("joinBox").classList.add("hidden");
+      $("roomBox").classList.remove("hidden");
+      $("err").textContent = "";
+      break;
+    case "lobby":
+      renderLobby(m);
+      break;
+    case "start":
+      onStart();
+      break;
+    case "snap":
+      onSnap(m);
+      break;
+    case "ev":
+      addFeed(m.text);
+      if (m.kind === "found" || m.kind === "sneak") flashBanner(m.text);
+      break;
+    case "end":
+      onEnd(m);
+      break;
+    case "err":
+      $("err").textContent = m.text;
+      break;
+  }
+}
+
+function renderLobby(m) {
+  isHost = m.host === myId;
+  const list = $("list");
+  list.innerHTML = "";
+  for (const p of m.players) {
+    const d = document.createElement("div");
+    d.className = "t" + p.team;
+    d.textContent = (p.id === myId ? "▶ " : "・") + (p.team === 0 ? "紅 " : "白 ") + p.name + (p.id === m.host ? "（ホスト）" : "");
+    list.appendChild(d);
+  }
+  const btn = $("startBtn");
+  btn.classList.toggle("hidden", !isHost);
+  btn.disabled = m.players.length < 2;
+  $("waitMsg").textContent = isHost
+    ? (m.players.length < 2 ? "2人以上そろうと始められます" : "")
+    : "ホストが始めるのを待っています…";
+}
+
+function showLobby() {
+  $("lobby").classList.remove("hidden");
+  $("result").classList.add("hidden");
+}
+
+function onStart() {
+  phase = "play";
+  $("lobby").classList.add("hidden");
+  $("result").classList.add("hidden");
+  $("hud").classList.remove("hidden");
+  $("cross").style.display = "block";
+  $("charge").style.display = "block";
+  mePos = { x: home.x, y: 0, z: home.z };
+  myLying = false;
+  $("feed").innerHTML = "";
+  $("banner").style.display = "none";
+}
+
+function onEnd(m) {
+  phase = "end";
+  charging = false;
+  $("resultText").textContent = m.text;
+  $("resultScore").textContent = `紅 ${m.scores[0]} - ${m.scores[1]} 白`;
+  $("result").classList.remove("hidden");
+  $("cross").style.display = "none";
+  $("charge").style.display = "none";
+}
+
+$("joinBtn").onclick = () => {
+  const name = $("name").value.trim() || "名無し";
+  const room = $("room").value.trim().toUpperCase();
+  $("err").textContent = "接続中…";
+  connect(name, room);
+};
+$("startBtn").onclick = () => send({ t: "start" });
+$("resultOk").onclick = () => {
+  $("result").classList.add("hidden");
+  $("lobby").classList.remove("hidden");
+  phase = "end";
+};
+
+/* ============ スナップショット反映 ============ */
+function onSnap(s) {
+  const seen = new Set();
+  for (const p of s.players) {
+    seen.add(p.id);
+    if (p.id === myId) continue;
+    let r = remote.get(p.id);
+    if (!r) {
+      r = { g: makeAvatar(p.team), tx: p.x, tz: p.z, lying: p.lying, ry: p.ry };
+      r.g.position.set(p.x, 0, p.z);
+      remote.set(p.id, r);
+    }
+    r.tx = p.x; r.tz = p.z; r.lying = p.lying; r.ry = p.ry;
+  }
+  for (const [id, r] of remote) {
+    if (!seen.has(id)) { scene.remove(r.g); remote.delete(id); }
+  }
+  // 時計（22:00〜06:00）
+  const mins = 22 * 60 + (s.elapsed / MATCH_SEC) * 480;
+  $("clock").textContent = String(Math.floor(mins / 60) % 24).padStart(2, "0") + ":" + String(Math.floor(mins % 60)).padStart(2, "0");
+  $("nfill").style.width = Math.round(s.level) + "%";
+  $("score").textContent = `紅 ${s.team[0]} - ${s.team[1]} 白`;
+  // 先生
+  const tp = s.teacher ? s.teacher.phase : null;
+  if (tp !== teacherPhase) {
+    teacherPhase = tp;
+    teacherT = 0;
+    if (tp === "warn") flashBanner("⚠ 巡回！ 布団へ！");
+  }
+  if (tp === "warn") $("banner").style.display = "none";
+}
+
+/* ============ 表示用の小物 ============ */
+let bannerTimer = null;
+function flashBanner(text) {
+  const b = $("banner");
+  b.textContent = text;
+  b.style.display = "block";
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(() => { b.style.display = "none"; }, 2200);
+}
+function addFeed(text) {
+  const f = $("feed");
+  const d = document.createElement("div");
+  d.textContent = text;
+  f.appendChild(d);
+  while (f.childNodes.length > 5) f.removeChild(f.firstChild);
+  setTimeout(() => { if (d.parentNode) d.parentNode.removeChild(d); }, 6000);
+}
+
+/* ============ 毎フレーム処理 ============ */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  update(dt);
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+
+function update(dt) {
+  if (phase === "play") {
+    cooldown = Math.max(0, cooldown - dt);
+    if (charging) {
+      chargeT = Math.min(1.2, chargeT + dt);
+      $("cfill").style.width = Math.round(chargeT / 1.2 * 100) + "%";
+    } else {
+      $("cfill").style.width = "0%";
+    }
+    // 移動（寝たふり中は動けない）
+    moving = false;
+    if (myLying) {
+      mePos.x = home.x; mePos.z = home.z;
+    } else {
+      const f = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
+      const r = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+      if (f || r) {
+        moving = true;
+        const fw = forwardVec(), rt = rightVec();
+        let dx = fw.x * f + rt.x * r, dz = fw.z * f + rt.z * r;
+        const L = Math.hypot(dx, dz) || 1;
+        dx /= L; dz /= L;
+        mePos.x = clamp(mePos.x + dx * 4 * dt, -7.4, 7.4);
+        mePos.z = clamp(mePos.z + dz * 4 * dt, -6.8, 6.8);
+      }
+    }
+    sendT += dt;
+    if (sendT >= 0.1) sendState();
+  }
+
+  // 自分のアバター
+  if (myAvatar) {
+    myAvatar.position.set(mePos.x, myLying ? 0.2 : 0, mePos.z);
+    myAvatar.rotation.set(myLying ? -Math.PI / 2 : 0, yaw, 0);
+  }
+  // 他人のアバター（補間）
+  const k = 1 - Math.exp(-dt * 12);
+  for (const r of remote.values()) {
+    r.g.position.x += (r.tx - r.g.position.x) * k;
+    r.g.position.z += (r.tz - r.g.position.z) * k;
+    r.g.position.y = r.lying ? 0.2 : 0;
+    r.g.rotation.set(r.lying ? -Math.PI / 2 : 0, r.ry, 0);
+  }
+  // 先生（ふすまから中央へ歩いてくる）
+  if (teacherPhase) {
+    teacherG.visible = true;
+    teacherT = Math.min(1, teacherT + dt / 1.5);
+    const sx = 0, sz = -7.4, ex = 0, ez = -2.0;
+    teacherG.position.set(sx + (ex - sx) * teacherT, 0, sz + (ez - sz) * teacherT);
+    teacherG.lookAt(0, 0, 0);
+  } else {
+    teacherG.visible = false;
+  }
+  // 弾
+  for (const p of PROJ) {
+    if (p.life <= 0) continue;
+    p.life -= dt;
+    p.m.position.addScaledVector(p.v, dt);
+    if (p.life <= 0) p.m.visible = false;
+  }
+  // カメラ（肩越し視点）
+  const fw = forwardVec(), rt = rightVec();
+  camera.position.set(mePos.x - fw.x * 3.4 + rt.x * 0.7, 2.4, mePos.z - fw.z * 3.4 + rt.z * 0.7);
+  const a = aimVec();
+  camera.lookAt(mePos.x + a.x * 6, 1.2 + a.y * 6, mePos.z + a.z * 6);
+}
+
+addEventListener("resize", () => {
+  renderer.setSize(innerWidth, innerHeight, false);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+});
+
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
